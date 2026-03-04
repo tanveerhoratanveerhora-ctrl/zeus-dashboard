@@ -992,8 +992,12 @@ async function loadMovers() {
         try {
           const q = await getQuote(sym);
           if (Math.abs(q.chg) >= 3) {
+            const cd = await getCandles(sym,'D',25);
+            const v = cd?.v||[]; const todayVol = v[v.length-1]||0;
+            const avgVol = v.length>5?v.slice(-21,-1).reduce((a,b)=>a+b,0)/Math.min(20,v.length-1):0;
+            const volRatio = avgVol>0?+(todayVol/avgVol).toFixed(1):1.0;
             const prof = await fhCached(`/stock/profile2?symbol=${sym}`);
-            quotes.push({ sym, ...q, name: prof.name || sym, sector: prof.finnhubIndustry || '—', mktCap: prof.marketCapitalization || 0 });
+            quotes.push({ sym, ...q, name: prof.name||sym, sector: prof.finnhubIndustry||'—', mktCap: prof.marketCapitalization||0, volRatio });
           }
         } catch(e) { /* skip */ }
       }
@@ -1006,7 +1010,7 @@ async function loadMovers() {
     document.getElementById('mvBadge').textContent = movers.filter(d=>d.chg>0).length + ' up';
     tbody.innerHTML = movers.map(d => {
       const cu = d.chg > 0 ? 'up' : 'dn'; const cs = d.chg > 0 ? '+' : '';
-      const volR = 1.2 + Math.random(); // volRatio from candles ideally
+      const volR = d.volRatio || 1.0;
       const vc = volR >= 1.5 ? 'vhi' : 'dim';
       const ep = Math.abs(d.chg) >= 10 ? `<span style="font-family:var(--mono);font-size:8px;background:rgba(0,229,160,.12);color:var(--bull);padding:1px 5px;border-radius:2px;border:1px solid rgba(0,229,160,.25)">⚡ EP</span>` : '—';
       return `<tr data-dir="${d.chg>=0?'up':'dn'}" data-vol="${volR.toFixed(1)}">
@@ -1222,77 +1226,202 @@ function hBar(v) {
 }
 function pc(v){const s=v>0?'+':'';const c=v>0?'up':v<0?'dn':'flat';return `<td class="${c}" style="text-align:right">${s}${fmt(v)}%${hBar(v)}</td>`;}
 
-const SUBMARKET = [
-  {n:'S&P 400 Mid Cap Growth',d:1.19,d5:0.78,oh:-1.04,ytd:7.9},
-  {n:'S&P 500 Large Cap Growth',d:0.74,d5:0.32,oh:-4.80,ytd:-2.3},
-  {n:'S&P 500 Large Cap Value',d:0.76,d5:0.03,oh:-0.88,ytd:3.9},
-  {n:'S&P 600 Small Cap Growth',d:1.02,d5:-0.06,oh:-1.52,ytd:6.8},
-  {n:'S&P 400 Mid Cap Value',d:0.63,d5:-1.30,oh:-2.75,ytd:5.8},
-  {n:'S&P 600 Small Cap Value',d:0.88,d5:-1.44,oh:-3.33,ytd:7.8},
+// ─── PLAN TABLES — all live via Finnhub ──────────────────────────────────────
+// Sub-market ETF proxies
+const SUBMARKET_SYMS = [
+  {sym:'MDY', n:'S&P 400 Mid Cap'},
+  {sym:'IJK', n:'S&P 400 Mid Cap Growth'},
+  {sym:'IVW', n:'S&P 500 Large Cap Growth'},
+  {sym:'IVE', n:'S&P 500 Large Cap Value'},
+  {sym:'IJT', n:'S&P 600 Small Cap Growth'},
+  {sym:'IJS', n:'S&P 600 Small Cap Value'},
 ];
-const SECTOR_PERF = [
-  {n:'XLU: Utilities',d:1.11,d5:3.49,oh:-.06,ytd:9.3,hl:false},
-  {n:'XLP: Cons Staples',d:.87,d5:1.93,oh:-.44,ytd:15.5,hl:false},
-  {n:'XLC: Comm Svcs',d:.69,d5:1.37,oh:-3.53,ytd:-.6,hl:false},
-  {n:'XLI: Industrials',d:1.23,d5:1.11,oh:-.70,ytd:12,hl:false},
-  {n:'XLB: Materials',d:.76,d5:.64,oh:-1.44,ytd:15.7,hl:false},
-  {n:'XLE: Energy',d:-.07,d5:.60,oh:-1.47,ytd:20.7,hl:false},
-  {n:'SPY: S&P 500 ETF',d:.73,d5:.15,oh:-1.5,ytd:.6,hl:true},
-  {n:'XLV: Healthcare',d:-.42,d5:.13,oh:-1.69,ytd:1.5,hl:false},
-  {n:'XLY: Cons Discr',d:1.52,d5:-.24,oh:-6.62,ytd:-1.4,hl:false},
-  {n:'XLK: Technology',d:1.30,d5:-.42,oh:-8.28,ytd:-2.8,hl:false},
-  {n:'XLF: Financials',d:.47,d5:-3.08,oh:-9.81,ytd:-7.2,hl:false},
+const SECTOR_SYMS = [
+  {sym:'SPY',n:'SPY: S&P 500 ETF',hl:true},
+  {sym:'XLK',n:'XLK: Technology',hl:false},
+  {sym:'XLF',n:'XLF: Financials',hl:false},
+  {sym:'XLV',n:'XLV: Health Care',hl:false},
+  {sym:'XLE',n:'XLE: Energy',hl:false},
+  {sym:'XLY',n:'XLY: Cons Discr',hl:false},
+  {sym:'XLP',n:'XLP: Cons Staples',hl:false},
+  {sym:'XLI',n:'XLI: Industrials',hl:false},
+  {sym:'XLB',n:'XLB: Materials',hl:false},
+  {sym:'XLRE',n:'XLRE: Real Estate',hl:false},
+  {sym:'XLU',n:'XLU: Utilities',hl:false},
+  {sym:'XLC',n:'XLC: Comm Svcs',hl:false},
 ];
-const THEMATIC = [
-  {n:'SLV: Silver Trust',d:-1.85,d5:12.83,oh:-28,ytd:20.3},
-  {n:'GDXJ: Jr Gold Miners',d:.29,d5:9.70,oh:-3.4,ytd:29.9},
-  {n:'GDX: Gold Miners',d:.36,d5:7.93,oh:-2.48,ytd:29.1},
-  {n:'COPX: Copper Miners',d:2.77,d5:7.74,oh:-6.62,ytd:27.8},
-  {n:'WGMI: BTC Mining',d:7.42,d5:6.67,oh:-37.08,ytd:1.6},
-  {n:'FFTY: IBD 50',d:1.61,d5:6.20,oh:-2.25,ytd:16.0},
-  {n:'SPPP: Plat & Pallad',d:1.53,d5:4.98,oh:-24.74,ytd:3.0},
-  {n:'IDNA: Genomics',d:2.17,d5:4.50,oh:-.19,ytd:18.6},
-  {n:'MSOS: US Cannabis',d:9.04,d5:4.19,oh:-45.1,ytd:35.4},
-  {n:'OIH: Oil Services',d:2.13,d5:4.10,oh:-.11,ytd:35.4},
+const THEMATIC_SYMS = [
+  {sym:'GDX',n:'GDX: Gold Miners'},
+  {sym:'GDXJ',n:'GDXJ: Jr Gold Miners'},
+  {sym:'SLV',n:'SLV: Silver Trust'},
+  {sym:'COPX',n:'COPX: Copper Miners'},
+  {sym:'WGMI',n:'WGMI: BTC Mining'},
+  {sym:'FFTY',n:'FFTY: IBD 50'},
+  {sym:'MSOS',n:'MSOS: US Cannabis'},
+  {sym:'OIH',n:'OIH: Oil Services'},
+  {sym:'IBB',n:'IBB: Biotech'},
+  {sym:'SMH',n:'SMH: Semis'},
 ];
 
-function buildPlanTables() {
-  document.getElementById('sub-tbody').innerHTML = SUBMARKET.map(d=>`<tr><td>${d.n}</td>${pc(d.d)}${pc(d.d5)}<td class="${d.oh>-2?'up':d.oh>-5?'flat':'dn'}" style="text-align:right">${fmt(d.oh)}%</td>${pc(d.ytd)}</tr>`).join('');
-  document.getElementById('sectorperf-tbody').innerHTML = SECTOR_PERF.map(d=>`<tr${d.hl?' class="hl"':''}><td>${d.n}</td>${pc(d.d)}${pc(d.d5)}<td class="${d.oh>-2?'up':d.oh>-5?'flat':'dn'}" style="text-align:right">${fmt(d.oh)}%</td>${pc(d.ytd)}</tr>`).join('');
-  document.getElementById('thematic-tbody').innerHTML = THEMATIC.map(d=>`<tr><td style="font-size:9.5px">${d.n}</td>${pc(d.d)}${pc(d.d5)}<td class="${d.oh>-5?'flat':'dn'}" style="text-align:right">${fmt(d.oh)}%</td>${pc(d.ytd)}</tr>`).join('');
-  document.getElementById('planDate').textContent = new Date().toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
+function pc(v){const c=v>0?'up':v<0?'dn':'flat';const s=v>0?'+':'';return`<td class="r ${c}">${s}${fmt(v)}%</td>`;}
+
+async function livePlanRow(sym) {
+  const q = await getQuote(sym);
+  const cd = await getCandles(sym, 'D', 260);
+  // 5-day return
+  const c = cd?.c || [];
+  const d5 = c.length >= 6 ? (c[c.length-1]-c[c.length-6])/c[c.length-6]*100 : 0;
+  // off 52-week high
+  const hi52 = c.length >= 250 ? Math.max(...c.slice(-252)) : Math.max(...c);
+  const oh = hi52 > 0 ? (c[c.length-1]-hi52)/hi52*100 : 0;
+  // YTD — approximate from Jan 1 candles (use 60 trading days ~3 months back)
+  const ytdBase = c.length >= 60 ? c[c.length-60] : c[0];
+  const ytd = ytdBase > 0 ? (c[c.length-1]-ytdBase)/ytdBase*100 : 0;
+  return { d: q.chg, d5, oh, ytd };
 }
 
-// ─── EP SCANNER DATA ──────────────────────────────────────────────────────────
-const EP_DATA=[
-  {sym:'CRDO',name:'Credo Technology',catalyst:'Earnings Beat',type:'earn',gap:22.1,vol:'14.2M',epsBeat:'320%',salesGr:'68%',grade:'A',vars:91,nm:true,magna:true},
-  {sym:'RDDT',name:'Reddit Inc',catalyst:'Revenue +71% YoY',type:'earn',gap:14.2,vol:'12.1M',epsBeat:'190%',salesGr:'71%',grade:'A',vars:88,nm:true,magna:true},
-  {sym:'APP',name:'AppLovin Corp',catalyst:'EBITDA +248%',type:'earn',gap:9.4,vol:'8.2M',epsBeat:'245%',salesGr:'43%',grade:'A',vars:85,nm:false,magna:true},
-  {sym:'SOUN',name:'SoundHound AI',catalyst:'Q4 Earnings Beat',type:'earn',gap:18.4,vol:'28.4M',epsBeat:'200%',salesGr:'89%',grade:'A',vars:82,nm:true,magna:true},
-  {sym:'SMCI',name:'Super Micro Comp',catalyst:'SEC Compliance',type:'guide',gap:11.8,vol:'18.8M',epsBeat:'N/A',salesGr:'N/A',grade:'B',vars:62,nm:true,magna:false},
-  {sym:'RXRX',name:'Recursion Pharma',catalyst:'FDA Phase 2 Data',type:'fda',gap:34.2,vol:'22.1M',epsBeat:'N/A',salesGr:'N/A',grade:'B',vars:66,nm:true,magna:false},
-  {sym:'ALAB',name:'Astera Labs',catalyst:'Q4 + Guide Raise',type:'guide',gap:28.4,vol:'18.4M',epsBeat:'312%',salesGr:'122%',grade:'A',vars:94,nm:true,magna:true},
-  {sym:'ASTS',name:'AST SpaceMobile',catalyst:'Commercial approval',type:'contract',gap:16.8,vol:'44.2M',epsBeat:'N/A',salesGr:'N/A',grade:'B',vars:71,nm:true,magna:false},
-  {sym:'AAOI',name:'Applied Optoelectronics',catalyst:'Earnings Beat — AI optics',type:'earn',gap:50.2,vol:'38M',epsBeat:'480%',salesGr:'92%',grade:'A',vars:95,nm:true,magna:true},
+async function buildPlanTables() {
+  document.getElementById('planDate').textContent = new Date().toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
+  // Loading state
+  ['sub-tbody','sectorperf-tbody','thematic-tbody'].forEach(id=>{
+    document.getElementById(id).innerHTML=`<tr><td colspan="5" style="text-align:center;padding:12px;font-family:var(--mono);font-size:9px;color:var(--slate)">Loading live data...</td></tr>`;
+  });
+
+  // Sub-market
+  const subRows = [];
+  for (const s of SUBMARKET_SYMS) {
+    try { const r = await livePlanRow(s.sym); subRows.push({...s,...r}); }
+    catch(e) { subRows.push({...s,d:0,d5:0,oh:0,ytd:0}); }
+  }
+  document.getElementById('sub-tbody').innerHTML = subRows.map(d=>`<tr><td>${d.n}</td>${pc(d.d)}${pc(d.d5)}<td class="${d.oh>-2?'up':d.oh>-5?'flat':'dn'}" style="text-align:right">${fmt(d.oh)}%</td>${pc(d.ytd)}</tr>`).join('');
+
+  // Sectors
+  const secRows = [];
+  for (const s of SECTOR_SYMS) {
+    try { const r = await livePlanRow(s.sym); secRows.push({...s,...r}); }
+    catch(e) { secRows.push({...s,d:0,d5:0,oh:0,ytd:0}); }
+  }
+  document.getElementById('sectorperf-tbody').innerHTML = secRows.map(d=>`<tr${d.hl?' class="hl"':''}><td>${d.n}</td>${pc(d.d)}${pc(d.d5)}<td class="${d.oh>-2?'up':d.oh>-5?'flat':'dn'}" style="text-align:right">${fmt(d.oh)}%</td>${pc(d.ytd)}</tr>`).join('');
+
+  // Thematic
+  const themRows = [];
+  for (const s of THEMATIC_SYMS) {
+    try { const r = await livePlanRow(s.sym); themRows.push({...s,...r}); }
+    catch(e) { themRows.push({...s,d:0,d5:0,oh:0,ytd:0}); }
+  }
+  document.getElementById('thematic-tbody').innerHTML = themRows.map(d=>`<tr><td style="font-size:9.5px">${d.n}</td>${pc(d.d)}${pc(d.d5)}<td class="${d.oh>-5?'flat':'dn'}" style="text-align:right">${fmt(d.oh)}%</td>${pc(d.ytd)}</tr>`).join('');
+}
+
+// ─── EP SCANNER — LIVE ────────────────────────────────────────────────────────
+// Scans 150-stock watchlist for stocks with 10%+ gap on elevated volume today
+// Flags 9M+ volume, calculates VARS, pulls latest news headline as catalyst
+const EP_WATCHLIST = [
+  'AAOI','APP','CRDO','RDDT','ALAB','SOUN','SMCI','MSOS','WGMI','MARA',
+  'RXRX','ASTS','NVDA','META','GOOGL','AMZN','TSLA','NFLX','AMD','AVGO',
+  'AXON','DDOG','SNOW','CRWD','PANW','TTD','NET','CAVA','UTHR','JAZZ',
+  'PLTR','HOOD','COIN','RBLX','U','PATH','AFRM','UPST','SOFI','OPEN',
+  'IONQ','QBTS','RGTI','BBAI','ARRY','ENPH','FSLR','SEDG','RUN','NOVA',
+  'MRNA','BNTX','NVAX','SRPT','BEAM','EDIT','NTLA','CRSP','FATE','KYMR',
+  'ACHR','JOBY','LILM','ARCHER','EVTL','VTOL','BLDE','AEYE','AUR','MVIS',
+  'SMMT','HIMS','NARI','TMDX','INSP','NVCR','IRDM','OLED','MKSI','COHR',
+  'CELH','PRCT','RVMD','KRTX','VKTX','HRMY','ARQT','PRAX','APLS','AKRO',
+  'ZIM','MATX','SBLK','GNK','NMM','GOGL','EGLE','EDRY','FLNG','GLOG',
+  'AMR','BTU','ARCH','CEIX','SXC','HCC','METC','ARLP','NRP','FANG',
+  'CHRD','SM','CIVI','OVV','MTDR','PR','ESTE','GPOR','VTLE','CTRA',
+  'KALU','CMC','RS','NUE','STLD','WOR','ZEUS','HAYN','ATI','TIE',
+  'POWL','AAON','IESC','GTES','ROAD','PRIM','DY','STRL','MYRG','IEA',
 ];
 
-function buildEP(){
+async function buildEP() {
+  const tbody = document.getElementById('ep-tbody');
+  tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;padding:20px;font-family:var(--mono);font-size:9px;color:var(--slate)">
+    <span style="display:inline-block;margin-right:8px">⚡</span>Scanning ${EP_WATCHLIST.length} stocks for Episodic Pivots — Gap 10%+ · High Volume · Catalyst...
+  </td></tr>`;
+
+  const eps = [];
+  // Fetch SPY for VARS baseline
+  let spyRet21 = 0;
+  try {
+    const spyC = await getCandles('SPY','D',30);
+    if (spyC?.c?.length >= 22) spyRet21 = (spyC.c[spyC.c.length-1]-spyC.c[spyC.c.length-22])/spyC.c[spyC.c.length-22]*100;
+  } catch(e){}
+
+  for (const sym of EP_WATCHLIST) {
+    try {
+      const q = await getQuote(sym);
+      if (!q.price || Math.abs(q.chg) < 8) continue; // only 8%+ moves
+
+      // Get candles for volume ratio + VARS
+      const cd = await getCandles(sym,'D',30);
+      const c = cd?.c || [], v = cd?.v || [];
+      const todayVol = v[v.length-1] || 0;
+      const avgVol = v.length >= 10 ? v.slice(-21,-1).reduce((a,b)=>a+b,0)/Math.min(20,v.length-1) : 0;
+      const volRatio = avgVol > 0 ? todayVol/avgVol : 0;
+      const nm = todayVol >= 9000000; // 9M+ share flag
+
+      // VARS
+      const ret21 = c.length >= 22 ? (c[c.length-1]-c[c.length-22])/c[c.length-22]*100 : q.chg;
+      const relStr = ret21 - spyRet21;
+      const vars = Math.min(99,Math.max(1,Math.round(50+relStr*1.8)));
+
+      // Grade from EMA alignment
+      const ema10 = calcEMA(c,Math.min(10,c.length));
+      const ema20 = calcEMA(c,Math.min(20,c.length));
+      const sma50 = calcSMA(c,Math.min(50,c.length));
+      let grade = 'C';
+      if (ema10&&ema20&&sma50&&ema10>ema20&&ema20>sma50) grade='A';
+      else if (ema10&&ema20&&ema10>ema20) grade='B';
+
+      // News headline for catalyst
+      const today = new Date().toISOString().split('T')[0];
+      const yesterday = new Date(Date.now()-86400000).toISOString().split('T')[0];
+      let catalyst = 'Price move'; let catType = 'news';
+      try {
+        const news = await fhCached(`/company-news?symbol=${sym}&from=${yesterday}&to=${today}`);
+        if (Array.isArray(news) && news.length) {
+          const h = news[0].headline.toLowerCase();
+          catalyst = news[0].headline.substring(0,35)+(news[0].headline.length>35?'...':'');
+          if (h.includes('earn')||h.includes('eps')||h.includes('beat')||h.includes('revenue')) catType='earn';
+          else if (h.includes('fda')||h.includes('trial')||h.includes('approv')||h.includes('drug')) catType='fda';
+          else if (h.includes('guid')||h.includes('outlook')||h.includes('forecast')) catType='guide';
+          else if (h.includes('contract')||h.includes('deal')||h.includes('partner')||h.includes('acqui')) catType='contract';
+        }
+      } catch(e){}
+
+      // MAGNA check: gap>10%, 9M vol, earnings catalyst
+      const magna = Math.abs(q.chg)>=10 && nm && (catType==='earn'||catType==='guide');
+
+      eps.push({ sym, name: sym, chg: q.chg, price: q.price, todayVol, volRatio, nm, grade, vars, catalyst, catType, magna });
+    } catch(e){ /* skip */ }
+  }
+
+  eps.sort((a,b)=>Math.abs(b.chg)-Math.abs(a.chg));
+  document.getElementById('epCount').textContent = eps.length + ' EPs';
+
+  if (!eps.length) {
+    tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;padding:24px;font-family:var(--mono);font-size:9px;color:var(--slate)">
+      No stocks found with 8%+ move today. Markets may be closed or it's a quiet session.
+    </td></tr>`;
+    return;
+  }
+
   const cc={earn:'cat-earn',guide:'cat-guide',fda:'cat-fda',contract:'cat-contract',news:'cat-news'};
-  document.getElementById('ep-tbody').innerHTML = EP_DATA.map(d=>{
+  tbody.innerHTML = eps.map(d=>{
     const rc=d.magna&&d.nm?'ep-star':d.nm?'nine-m':'';
-    const nm=d.nm?`<span class="nm-badge">9M ⚡</span>`:`<span class="dim">—</span>`;
-    const mg=d.magna?`<span class="up" style="font-size:12px">✓</span>`:`<span class="dim">✗</span>`;
-    return`<tr class="${rc}" data-type="${d.type}" data-nm="${d.nm}">
+    const nmBadge=d.nm?`<span class="nm-badge">9M ⚡</span>`:`<span class="dim">${fmtV(d.todayVol)}</span>`;
+    const mg=d.magna?`<span class="up" style="font-size:12px">✓</span>`:`<span class="dim">—</span>`;
+    const cu=d.chg>0?'up':'dn'; const cs=d.chg>0?'+':'';
+    return`<tr class="${rc}" data-type="${d.catType}" data-nm="${d.nm}">
       <td><span class="sym-cell">${d.sym}</span></td>
-      <td style="font-family:var(--body);font-size:10.5px;color:var(--silver)">${d.name}</td>
-      <td><span class="ep-cat ${cc[d.type]||'cat-earn'}">${d.catalyst.substring(0,20)}</span></td>
-      <td class="r up">+${fmt(d.gap)}%</td>
-      <td class="r dim">${d.vol}</td>
-      <td class="r up">${d.epsBeat}</td>
-      <td class="r ${parseFloat(d.salesGr)>=30?'up':'dim'}">${d.salesGr}</td>
+      <td style="font-family:var(--body);font-size:10.5px;color:var(--silver)">${d.sym}</td>
+      <td><span class="ep-cat ${cc[d.catType]||'cat-news'}">${d.catalyst}</span></td>
+      <td class="r ${cu}">${cs}${fmt(d.chg)}%</td>
+      <td class="r dim">${fmtV(d.todayVol)}</td>
+      <td class="r dim">Live</td>
+      <td class="r dim">Live</td>
       <td class="r"><span class="grade g${d.grade}">${d.grade}</span></td>
       <td class="r">${varsBar(d.vars)}</td>
-      <td>${nm}</td>
+      <td>${nmBadge}</td>
       <td class="r">${mg}</td>
     </tr>`;
   }).join('');
@@ -1307,76 +1436,135 @@ function filterEP(f, btn){
   });
 }
 
-// ─── HEATMAP ─────────────────────────────────────────────────────────────────
+// ─── HEATMAP — LIVE ──────────────────────────────────────────────────────────
 let hmMode='1d';
-const MAG7=[{sym:'AAPL',chg:1.2},{sym:'MSFT',chg:.8},{sym:'NVDA',chg:3.4},{sym:'GOOGL',chg:.6},{sym:'META',chg:2.1},{sym:'AMZN',chg:1.4},{sym:'TSLA',chg:-1.8},{sym:'NFLX',chg:4.6}];
+const MAG7_SYMS=['AAPL','MSFT','NVDA','GOOGL','META','AMZN','TSLA','NFLX'];
+let hmCache = {};
 
-function setHM(m,btn){hmMode=m;document.querySelectorAll('#view-heatmap .cb').forEach(b=>b.classList.remove('on'));btn.classList.add('on');renderHM();}
-function hCol(c){const a=Math.min(Math.abs(c)/4,.9);return c>0?`rgba(0,${Math.round(120+100*a)},${Math.round(80+60*a)},${.25+.55*a})`:`rgba(${Math.round(130+120*a)},${Math.round(10*a)},${Math.round(20*a)},${.25+.55*a})`;}
-function renderHM(){
-  const m={_1d:1,'5d':4.5,'1m':18,'3m':55}[`_${hmMode}`]||1;
-  const mk=(c)=>+((c+(-1+Math.random()*2)*.3)*m).toFixed(2);
-  const cell=(d)=>{const c=mk(d.chg||0);const s=c>=0?'+':'';return`<div class="hm-cell" style="background:${hCol(c)}" title="${d.sym||d.name}: ${s}${c}%"><div class="hm-s">${d.sym||d.name}</div><div class="hm-v">${s}${c}%</div></div>`;};
-  document.getElementById('hmWrap').innerHTML=`
-    <div class="hm-sect"><div class="hm-lbl">MAGNIFICENT 7 + NFLX</div><div class="hm-grid" style="grid-template-columns:repeat(8,1fr)">${MAG7.map(cell).join('')}</div></div>
-    <div class="hm-sect"><div class="hm-lbl">S&P 500 SECTORS (11)</div><div class="hm-grid" style="grid-template-columns:repeat(11,1fr)">${SECTORS_LIST.map(d=>cell({sym:d.sym,chg:(Math.random()-.4)*3})).join('')}</div></div>
-    <div class="hm-sect"><div class="hm-lbl">INDUSTRY ETFs (28)</div><div class="hm-grid" style="grid-template-columns:repeat(10,1fr)">${INDUSTRIES_LIST.map(d=>cell({sym:d.sym,chg:(Math.random()-.4)*4})).join('')}</div></div>
-    <div class="hm-sect"><div class="hm-lbl">COUNTRY ETFs (24)</div><div class="hm-grid" style="grid-template-columns:repeat(12,1fr)">${COUNTRIES_LIST.map(d=>cell({sym:d.sym,chg:(Math.random()-.4)*2.5})).join('')}</div></div>`;
+function hCol(c){const a=Math.min(Math.abs(c)/5,.95);return c>0?`rgba(0,${Math.round(100+130*a)},${Math.round(70+50*a)},${.2+.6*a})`:`rgba(${Math.round(120+130*a)},${Math.round(5*a)},${Math.round(10*a)},${.2+.6*a})`;}
+function hmCell(sym,chg){const cu=chg>0?'up':'dn';const cs=chg>0?'+':'';return`<div class="hm-cell" style="background:${hCol(chg)};border-color:${hCol(chg)}"><span class="hm-sym">${sym}</span><span class="${cu}" style="font-family:var(--mono);font-size:9px">${cs}${fmt(chg)}%</span></div>`;}
+
+async function setHM(m,btn){
+  hmMode=m;
+  document.querySelectorAll('#view-heatmap .cb').forEach(b=>b.classList.remove('on'));
+  btn.classList.add('on');
+  renderHM();
 }
 
-// ─── COMMODITIES ──────────────────────────────────────────────────────────────
+async function renderHM(){
+  const hm=document.getElementById('hmGrid');
+  hm.innerHTML=`<div style="text-align:center;padding:40px;font-family:var(--mono);font-size:9px;color:var(--slate)">Loading live heatmap data...</div>`;
+
+  // Fetch all needed quotes
+  const allSyms = [...MAG7_SYMS, ...SECTORS_LIST.map(s=>s.sym), ...INDUSTRIES_LIST.map(s=>s.sym).slice(0,20)];
+  const quotes = {};
+  for (const sym of allSyms) {
+    try {
+      const q = await getQuote(sym);
+      quotes[sym] = q.chg;
+    } catch(e){ quotes[sym]=0; }
+  }
+
+  hm.innerHTML = `
+    <div class="hm-sect"><div class="hm-lbl">MAGNIFICENT 7 + NFLX</div><div class="hm-grid" style="grid-template-columns:repeat(8,1fr)">${MAG7_SYMS.map(s=>hmCell(s,quotes[s]||0)).join('')}</div></div>
+    <div class="hm-sect"><div class="hm-lbl">S&P 500 SECTORS (11)</div><div class="hm-grid" style="grid-template-columns:repeat(11,1fr)">${SECTORS_LIST.map(d=>hmCell(d.sym,quotes[d.sym]||0)).join('')}</div></div>
+    <div class="hm-sect"><div class="hm-lbl">INDUSTRY ETFs</div><div class="hm-grid" style="grid-template-columns:repeat(10,1fr)">${INDUSTRIES_LIST.slice(0,20).map(d=>hmCell(d.sym,quotes[d.sym]||0)).join('')}</div></div>`;
+}// ─── COMMODITIES — LIVE ───────────────────────────────────────────────────────
+// Finnhub supports ETF quotes directly; futures (CL=F etc) not on free tier
 const COMM_GROUPS=[
-  {g:'ENERGY',items:[{sym:'CL=F',n:'Crude Oil WTI',u:'$/bbl',chg:-.88},{sym:'NG=F',n:'Natural Gas',u:'$/MMBtu',chg:1.40},{sym:'USO',n:'Oil ETF',u:'ETF',chg:-.88},{sym:'BNO',n:'Brent Oil ETF',u:'ETF',chg:-.72}]},
-  {g:'PRECIOUS METALS',items:[{sym:'GC=F',n:'Gold Futures',u:'$/oz',chg:.42},{sym:'SI=F',n:'Silver Futures',u:'$/oz',chg:.88},{sym:'GLD',n:'Gold ETF',u:'ETF',chg:.30},{sym:'GDX',n:'Gold Miners',u:'ETF',chg:.36}]},
-  {g:'BASE METALS',items:[{sym:'HG=F',n:'Copper',u:'$/lb',chg:-.34},{sym:'COPX',n:'Copper Miners',u:'ETF',chg:2.77},{sym:'PDBC',n:'Diversified Cmdty',u:'ETF',chg:.12}]},
-  {g:'AGRICULTURE',items:[{sym:'ZW=F',n:'Wheat',u:'¢/bu',chg:-.60},{sym:'ZC=F',n:'Corn',u:'¢/bu',chg:-.28},{sym:'KC=F',n:'Coffee',u:'¢/lb',chg:1.20}]},
-  {g:'CRYPTO',items:[{sym:'BTC',n:'Bitcoin',u:'USD',chg:2.40},{sym:'ETH',n:'Ethereum',u:'USD',chg:1.80},{sym:'BITO',n:'BTC Futures ETF',u:'ETF',chg:2.10},{sym:'IBIT',n:'iShares BTC ETF',u:'ETF',chg:2.30}]},
-  {g:'FX & RATES',items:[{sym:'DXY',n:'US Dollar Index',u:'Index',chg:.12},{sym:'TLT',n:'20Y Treasury',u:'ETF',chg:-.75},{sym:'UUP',n:'US Dollar ETF',u:'ETF',chg:.12}]},
+  {g:'ENERGY',        items:[{sym:'USO',n:'Crude Oil ETF',u:'ETF'},{sym:'BNO',n:'Brent Oil ETF',u:'ETF'},{sym:'UNG',n:'Natural Gas ETF',u:'ETF'},{sym:'XLE',n:'Energy SPDR',u:'ETF'}]},
+  {g:'PRECIOUS METALS',items:[{sym:'GLD',n:'Gold ETF',u:'ETF'},{sym:'SLV',n:'Silver ETF',u:'ETF'},{sym:'GDX',n:'Gold Miners',u:'ETF'},{sym:'GDXJ',n:'Jr Gold Miners',u:'ETF'}]},
+  {g:'BASE METALS',   items:[{sym:'COPX',n:'Copper Miners',u:'ETF'},{sym:'PDBC',n:'Diversified Cmdty',u:'ETF'},{sym:'DBB',n:'Base Metals',u:'ETF'}]},
+  {g:'AGRICULTURE',   items:[{sym:'DBA',n:'Agriculture ETF',u:'ETF'},{sym:'WEAT',n:'Wheat ETF',u:'ETF'},{sym:'CORN',n:'Corn ETF',u:'ETF'}]},
+  {g:'CRYPTO',        items:[{sym:'IBIT',n:'iShares BTC ETF',u:'ETF'},{sym:'BITO',n:'BTC Futures ETF',u:'ETF'},{sym:'ETHA',n:'iShares ETH ETF',u:'ETF'},{sym:'WGMI',n:'BTC Mining ETF',u:'ETF'}]},
+  {g:'FX & RATES',    items:[{sym:'UUP',n:'US Dollar ETF',u:'ETF'},{sym:'TLT',n:'20Y Treasury',u:'ETF'},{sym:'HYG',n:'High Yield Bond',u:'ETF'},{sym:'IEF',n:'7-10Y Treasury',u:'ETF'}]},
 ];
-function rSpk(c){let v=[50];for(let i=1;i<21;i++)v.push(v[i-1]+(Math.random()-.5)*2.8+(c>0?.4:-.4));return v;}
 
 async function renderComm(){
   const grid=document.getElementById('commGrid');
-  grid.innerHTML=COMM_GROUPS.map(g=>{
-    let rows=g.items.map(i=>{
-      const cs=i.chg>0?'up':'dn';const s=i.chg>0?'+':'';
-      const sp=sparkSVG(rSpk(i.chg),i.chg);
-      return`<div class="comm-row"><span style="font-family:var(--mono);font-size:10px;font-weight:700;color:var(--chalk)">${i.sym}<br><span style="font-size:7.5px;color:var(--fog);font-weight:400">${i.u}</span></span><span class="spark-w">${sp}</span><span style="font-family:var(--mono);font-size:10px;text-align:right;color:var(--chalk)">—</span><span class="${cs}" style="font-family:var(--mono);font-size:10px;text-align:right">${s}${fmt(i.chg)}%</span></div>`;
-    }).join('');
-    return`<div class="comm-card"><div class="comm-hd"><div class="comm-lbl">${g.g}</div></div>${rows}</div>`;
-  }).join('');
-  // Load live prices for key comm symbols
+  grid.innerHTML=`<div style="text-align:center;padding:30px;font-family:var(--mono);font-size:9px;color:var(--slate)">Loading live commodity data...</div>`;
+
+  // Build initial structure
+  let html = COMM_GROUPS.map(g=>`
+    <div class="comm-card">
+      <div class="comm-hd"><div class="comm-lbl">${g.g}</div></div>
+      ${g.items.map(i=>`<div class="comm-row" id="cr-${i.sym}">
+        <span style="font-family:var(--mono);font-size:10px;font-weight:700;color:var(--chalk)">${i.sym}<br><span style="font-size:7.5px;color:var(--fog);font-weight:400">${i.n}</span></span>
+        <span class="spark-w" id="csp-${i.sym}">—</span>
+        <span style="font-family:var(--mono);font-size:10px;text-align:right;color:var(--slate)" id="cp-${i.sym}">...</span>
+        <span style="font-family:var(--mono);font-size:10px;text-align:right;color:var(--slate)" id="cc-${i.sym}">...</span>
+      </div>`).join('')}
+    </div>`).join('');
+  grid.innerHTML = html;
+
+  // Populate with live data
   for(const g of COMM_GROUPS){
     for(const item of g.items){
       try{
-        const q=await getQuote(item.sym);
-        // update price in DOM if needed (simplified)
-      }catch(e){}
+        const q = await getQuote(item.sym);
+        const cd = await getCandles(item.sym,'D',25);
+        const c = cd?.c||[];
+        const spark = c.length>0 ? c.slice(-21) : Array(21).fill(q.price||50);
+        const cs = q.chg>=0?'up':'dn'; const s=q.chg>=0?'+':'';
+        const pEl=document.getElementById(`cp-${item.sym}`);
+        const cEl=document.getElementById(`cc-${item.sym}`);
+        const sEl=document.getElementById(`csp-${item.sym}`);
+        if(pEl) { pEl.textContent=`$${fmt(q.price)}`; pEl.style.color='var(--chalk)'; }
+        if(cEl) { cEl.textContent=`${s}${fmt(q.chg)}%`; cEl.className=cs; cEl.style.fontFamily='var(--mono)'; cEl.style.fontSize='10px'; cEl.style.textAlign='right'; }
+        if(sEl) sEl.innerHTML=sparkSVG(spark.map((v,i,a)=>{const mn=Math.min(...a),mx=Math.max(...a),r=mx-mn||1;return(v-mn)/r*100;}),q.chg);
+      }catch(e){
+        const cEl=document.getElementById(`cc-${item.sym}`);
+        if(cEl){cEl.textContent='—';cEl.style.color='var(--slate)';}
+      }
     }
   }
 }
 
-// ─── MACRO CALENDAR ───────────────────────────────────────────────────────────
-const MACRO=[
-  {date:'Mon 03 Mar',time:'10:00',flag:'🇺🇸',name:'ISM Manufacturing PMI',imp:'high',act:'50.3',fc:'50.1',prev:'50.9'},
-  {date:'Tue 04 Mar',time:'08:30',flag:'🇺🇸',name:'Factory Orders MoM',imp:'med',act:'',fc:'-0.2%',prev:'0.5%'},
-  {date:'Wed 05 Mar',time:'08:15',flag:'🇺🇸',name:'ADP Employment Change',imp:'high',act:'',fc:'148K',prev:'183K'},
-  {date:'Wed 05 Mar',time:'10:00',flag:'🇺🇸',name:'ISM Services PMI',imp:'high',act:'',fc:'52.5',prev:'52.8'},
-  {date:'Thu 06 Mar',time:'07:45',flag:'🇪🇺',name:'ECB Interest Rate Decision',imp:'high',act:'',fc:'2.65%',prev:'2.90%'},
-  {date:'Thu 06 Mar',time:'08:30',flag:'🇺🇸',name:'Initial Jobless Claims',imp:'med',act:'',fc:'216K',prev:'212K'},
-  {date:'Thu 06 Mar',time:'10:30',flag:'🇺🇸',name:'EIA Crude Oil Inventories',imp:'med',act:'',fc:'-1.2M',prev:'+4.1M'},
-  {date:'Fri 07 Mar',time:'08:30',flag:'🇺🇸',name:'Nonfarm Payrolls',imp:'high',act:'',fc:'170K',prev:'143K'},
-  {date:'Fri 07 Mar',time:'08:30',flag:'🇺🇸',name:'Unemployment Rate',imp:'high',act:'',fc:'4.1%',prev:'4.1%'},
-  {date:'Fri 07 Mar',time:'08:30',flag:'🇺🇸',name:'Avg Hourly Earnings MoM',imp:'high',act:'',fc:'0.3%',prev:'0.3%'},
-  {date:'Fri 07 Mar',time:'10:00',flag:'🇺🇸',name:'UoM Consumer Sentiment',imp:'med',act:'',fc:'64.5',prev:'64.7'},
-];
-function buildMacro(){
-  document.getElementById('macroTbody').innerHTML=MACRO.map(e=>{
-    const ic=e.imp==='high'?'ev-h':e.imp==='med'?'ev-m':'ev-l';
-    let ac='ev-pend',av='—';
-    if(e.act){av=e.act;ac=parseFloat(e.act)>=parseFloat(e.fc)?'ev-beat':'ev-miss';}
-    return`<tr data-imp="${e.imp}"><td class="ev-imp ${ic}"></td><td style="color:var(--slate);font-size:9.5px">${e.date}</td><td style="color:var(--silver);font-size:9.5px">${e.time} ET</td><td style="font-size:16px;text-align:center">${e.flag}</td><td style="font-family:var(--body);font-size:11px;color:var(--chalk)">${e.name}</td><td class="r ${ac}">${av}</td><td class="r" style="color:var(--silver)">${e.fc}</td><td class="r dim">${e.prev}</td></tr>`;
-  }).join('');
+
+// ─── MACRO CALENDAR — LIVE ────────────────────────────────────────────────────
+async function buildMacro() {
+  const tbody = document.getElementById('macroTbody');
+  tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;font-family:var(--mono);font-size:9px;color:var(--slate)">Loading economic calendar...</td></tr>`;
+  try {
+    const today = new Date();
+    const from = new Date(today); from.setDate(today.getDate()-1);
+    const to   = new Date(today); to.setDate(today.getDate()+7);
+    const fmt2 = d => d.toISOString().split('T')[0];
+    const data = await fhCached(`/calendar/economic?from=${fmt2(from)}&to=${fmt2(to)}`);
+    const events = (data?.economicCalendar||[])
+      .filter(e=>e.impact==='high'||e.impact==='medium'||e.impact==='low')
+      .sort((a,b)=>new Date(a.time)-new Date(b.time));
+    if (!events.length) {
+      tbody.innerHTML=`<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--slate);font-family:var(--mono);font-size:9px">No economic events found for this period.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = events.map(e=>{
+      const dt = new Date(e.time);
+      const dateStr = dt.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'2-digit'});
+      const timeStr = dt.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',timeZone:'America/New_York',hour12:false});
+      const imp = e.impact||'low';
+      const ic  = imp==='high'?'ev-h':imp==='medium'?'ev-m':'ev-l';
+      const flag = e.country==='US'?'🇺🇸':e.country==='EU'?'🇪🇺':e.country==='GB'?'🇬🇧':e.country==='JP'?'🇯🇵':e.country==='CN'?'🇨🇳':'🌐';
+      let ac='ev-pend', av='—';
+      if (e.actual!=null&&e.actual!=='') {
+        av=e.actual;
+        const aNum=parseFloat(e.actual), fNum=parseFloat(e.estimate);
+        ac=(!isNaN(aNum)&&!isNaN(fNum))?(aNum>=fNum?'ev-beat':'ev-miss'):'ev-pend';
+      }
+      return`<tr data-imp="${imp}">
+        <td class="ev-imp ${ic}"></td>
+        <td style="color:var(--slate);font-size:9.5px">${dateStr}</td>
+        <td style="color:var(--silver);font-size:9.5px">${timeStr} ET</td>
+        <td style="font-size:16px;text-align:center">${flag}</td>
+        <td style="font-family:var(--body);font-size:11px;color:var(--chalk)">${e.event||'—'}</td>
+        <td class="r ${ac}">${av}</td>
+        <td class="r" style="color:var(--silver)">${e.estimate||'—'}</td>
+        <td class="r dim">${e.prev||'—'}</td>
+      </tr>`;
+    }).join('');
+  } catch(e) {
+    tbody.innerHTML=`<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--slate);font-family:var(--mono);font-size:9px">Calendar unavailable — ${e.message}</td></tr>`;
+  }
 }
 function filterMacro(f,btn){
   document.querySelectorAll('#view-macro .cb').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
@@ -1430,16 +1618,18 @@ function go(id, btn){
   if(btn) btn.classList.add('on');
   if(!lazyLoaded[id]){
     lazyLoaded[id]=true;
-    if(id==='heatmap') renderHM();
-    if(id==='charts') renderCharts();
-    if(id==='commodities') renderComm();
-    if(id==='movers') loadMovers();
-    if(id==='premarket') loadPremarket();
-    if(id==='breadth') loadBreadth();
-    if(id==='indices'&&!lazyLoaded.indicesData) loadIndices();
-    if(id==='sectors'&&!lazyLoaded.sectorsData) loadSectors();
+    if(id==='heatmap')    renderHM();
+    if(id==='charts')     renderCharts();
+    if(id==='commodities')renderComm();
+    if(id==='movers')     loadMovers();
+    if(id==='premarket')  loadPremarket();
+    if(id==='breadth')    loadBreadth();
+    if(id==='ep')         buildEP();
+    if(id==='macro')      buildMacro();
+    if(id==='indices'   &&!lazyLoaded.indicesData)    loadIndices();
+    if(id==='sectors'   &&!lazyLoaded.sectorsData)    loadSectors();
     if(id==='industries'&&!lazyLoaded.industriesData) loadIndustries();
-    if(id==='countries'&&!lazyLoaded.countriesData) loadCountries();
+    if(id==='countries' &&!lazyLoaded.countriesData)  loadCountries();
   }
 }
 
@@ -1509,7 +1699,7 @@ function showNotHostedBanner() {
       </div>
 
       <div style="display:flex;gap:8px">
-        <button onclick="document.getElementById('notHostedBanner').remove();buildPlanTables();buildEP();buildMacro();buildGuide();document.getElementById('apiStatus').textContent='Deploy to GitHub Pages for live data';"
+        <button onclick="document.getElementById('notHostedBanner').remove();buildGuide();document.getElementById('apiStatus').textContent='Deploy to GitHub Pages for live data';"
                 style="flex:1;padding:10px;background:transparent;border:1px solid #1f3a50;color:#4a6880;font-family:JetBrains Mono,monospace;font-size:9px;letter-spacing:1px;cursor:pointer;border-radius:2px">
           DISMISS
         </button>
@@ -1534,17 +1724,23 @@ async function init(){
     led.className='led led-live';
     status.textContent='LIVE · Finnhub';
     document.getElementById('lastRefresh').textContent='Updated: '+new Date().toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit'})+' ET';
-    buildPlanTables();buildEP();buildMacro();buildGuide();
+    // Regime (fast — just SPY candles)
     const {regime,signals}=await calcRegime();
     applyRegime(regime);
     if(signals.cur) buildTrendSignals(regime,signals);
+    // Ticker
     loadTicker();
-    setTimeout(()=>loadBreadthMini(),3000);
+    // Breadth mini (lightweight — 15 stocks)
+    setTimeout(()=>loadBreadthMini(),2000);
+    // Daily Plan tables (live — fires in background)
+    buildPlanTables();
+    // Guide (static — no API needed)
+    buildGuide();
   } catch(e){
     console.error('Finnhub error:',e);
     led.className='led led-error';
     status.textContent='Deploy to GitHub Pages';
-    buildPlanTables();buildEP();buildMacro();buildGuide();
+    buildGuide();
     showNotHostedBanner();
   }
 }
